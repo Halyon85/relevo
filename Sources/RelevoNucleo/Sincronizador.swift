@@ -42,6 +42,16 @@ public final class Sincronizador: @unchecked Sendable {
     /// Para cada carpeta, rutas extra que no se relevan (por ejemplo, lo que ignora su `.gitignore`).
     public var ignoradas: ((String) -> Set<String>)?
 
+    /// ¿Ese commit ya está adentro de `en` (otro commit) o, con `en: nil`, de alguna rama de ese repo? `repo` es la ruta
+    /// completa. Lo contesta git (lo pone la app: el motor no corre programas). Sin esto, o si git no puede contestar,
+    /// la respuesta es "no" y un `.git` con ramas distintas en los dos discos no se toca. Lo usa `HistoriaGit`.
+    public var contieneCommit: ((_ repo: String, _ commit: String, _ en: String?) -> Bool)?
+
+    /// Qué conexión es la de ese disco ahora: un texto que cambia cada vez que se lo desenchufa y se lo vuelve a enchufar (o
+    /// se reinicia la Mac). Si es la misma que cuando se copió, el disco no pudo perder nada: lo que falta lo borraste vos.
+    /// Lo contesta la app. Sin esto, o con nil, se sospecha del disco y lo recién copiado se repara (`completar`).
+    public var conexion: ((Lado) -> String?)?
+
     func reglas(para carpeta: String) -> Reglas {
         guard let ignoradas else { return reglas }
         let r = ignoradas(carpeta)
@@ -76,7 +86,9 @@ public final class Sincronizador: @unchecked Sendable {
         for url in archivos where url.pathExtension == "recientes" || url.pathExtension == "pendientes" {
             let quedan = Diario.leer(url).filter { $0.lado != lado }
             if quedan.isEmpty { try? FileManager.default.removeItem(at: url) } else {
-                try? quedan.map { "\($0.lado.rawValue)\t\($0.ruta)\n" }.joined().write(to: url, atomically: true, encoding: .utf8)
+                let encabezado = Diario.encabezado(Diario.conexiones(url).filter { $0.key != lado })
+                try? (encabezado + quedan.map { "\($0.lado.rawValue)\t\($0.ruta)\n" }.joined())
+                    .write(to: url, atomically: true, encoding: .utf8)
             }
         }
     }
@@ -244,8 +256,13 @@ public final class Sincronizador: @unchecked Sendable {
         let actualizada = anotarNumerosDeCarpetas(&base, hub, portatil)
         // Para el freno de "muchos borrados" cuenta la carpeta entera, no solo lo que se miró.
         let archivos = max(archivosBase, hub.archivos, portatil.archivos)
-        return completar(carpeta, hub: hub, portatil: portatil, base: base, alertas: [], archivos: (archivos, archivos),
-                         recorte: recorte, origenBase: origen, baseActualizada: actualizada, inicio: inicio)
+        let a = completar(carpeta, hub: hub, portatil: portatil, base: base, alertas: [], archivos: (archivos, archivos),
+                          recorte: recorte, origenBase: origen, baseActualizada: actualizada, inicio: inicio)
+        // Un repo que estaba trabado y ya no: mientras tanto no se copió ni se anotó nada de su .git, y de esos objetos
+        // macOS ya avisó hace rato. Llevar solo las ramas lo dejaría roto del otro lado: se mira la carpeta entera.
+        let siguen = Set(a.plan.resumen.reposDistintos)
+        let destrabado = trabados(carpeta).contains { !siguen.contains($0.repo) && seMiraron(ramasDe: $0.repo, recorte) }
+        return destrabado || !a.plan.resumen.reposDestrabados.isEmpty ? nil : a
     }
 
     /// "a/b/", "/a/b" o "." → la forma en que se guardan las rutas ("a/b", y "" para la raíz).
@@ -295,12 +312,18 @@ public final class Sincronizador: @unchecked Sendable {
         var base = base, alertas = alertas
 
         // Lo que se escribió en la última sincronización y el disco puede haber perdido si se sacó de golpe.
-        // Si falta o quedó distinto, se vuelve a copiar desde el original (nunca se toma como un borrado tuyo).
+        // Si falta o quedó distinto, se vuelve a copiar desde el original (no se toma como un borrado tuyo).
+        // Salvo que ese disco haya seguido enchufado desde la copia: lo confirmado no lo pudo perder, así que ese cambio
+        // es tuyo (antes, lo que borrabas recién copiado volvía a aparecer). Se pregunta ahora, ya con las fotos sacadas.
         var reparar = 0
         let pendientes = Set(Diario.leer(archivoDiario(carpeta)))
         // Las recientes pueden ser cientos de miles (después de una copia grande): se recorren de a una, sin juntarlas.
         var revisar = Array(pendientes)
-        Diario.recorrer(archivoRecientes(carpeta)) { if !pendientes.contains($0) { revisar.append($0) } }
+        let alCopiar = Diario.conexiones(archivoRecientes(carpeta))
+        let siguioEnchufado = Set(alCopiar.keys.filter { conexion?($0) == alCopiar[$0] })
+        Diario.recorrer(archivoRecientes(carpeta)) {
+            if !siguioEnchufado.contains($0.lado), !pendientes.contains($0) { revisar.append($0) }
+        }
         for paso in revisar {
             let origen = paso.lado.otro
             guard let eo = (origen == .hub ? hub : portatil).entradas[paso.ruta], eo.tipo != .carpeta,
@@ -330,9 +353,11 @@ public final class Sincronizador: @unchecked Sendable {
         }
 
         let raizHub = raiz(.hub, carpeta), raizPortatil = raiz(.portatil, carpeta)
-        let plan = Planificador.planificar(hub: hub, portatil: portatil, base: base) { ruta in
+        let historia = HistoriaGit(raizHub: raizHub, raizPortatil: raizPortatil, contieneCommit: contieneCommit)
+        let plan = Planificador.planificar(hub: hub, portatil: portatil, base: base, historia: historia.puedenGanar) { ruta in
             Sincronizador.mismoContenido(raizHub + "/" + ruta, raizPortatil + "/" + ruta)
         }
+        anotarTrabados(carpeta, plan, recorte: recorte)
 
         // Frenos de seguridad.
         for lado in Lado.allCases {
@@ -353,6 +378,60 @@ public final class Sincronizador: @unchecked Sendable {
                         origenBase: origenBase, baseActualizada: baseActualizada)
     }
 
+    // MARK: - Repos trabados
+
+    /// Un proyecto git con commits propios en los dos discos: su `.git` no se copia hasta que se unan con git.
+    public struct Trabado: Sendable, Equatable {
+        public let carpeta: String
+        /// El proyecto, desde la carpeta del par ("" si es la carpeta misma).
+        public let repo: String
+        public let desde: Date
+        public var ruta: String { repo.isEmpty ? carpeta : carpeta + "/" + repo }
+    }
+
+    func archivoTrabados(_ carpeta: String) -> URL { estado.appendingPathComponent(Self.nombreArchivo(carpeta) + ".trabados") }
+
+    /// Los de esta carpeta, con la fecha en que se vio por primera vez. Quedan guardados aunque Relevo se cierre: los
+    /// muestra Inicio todo el tiempo que dure y los usa `analizarPorZonas`.
+    public func trabados(_ carpeta: String) -> [Trabado] {
+        guard let texto = try? String(contentsOf: archivoTrabados(carpeta), encoding: .utf8) else { return [] }
+        return texto.split(separator: "\n").compactMap { linea in
+            let partes = linea.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard partes.count == 2, let t = TimeInterval(partes[0]) else { return nil }
+            return Trabado(carpeta: carpeta, repo: String(partes[1]), desde: Date(timeIntervalSince1970: t))
+        }
+    }
+
+    private func seMiraron(ramasDe repo: String, _ recorte: Recorte) -> Bool {
+        let refs = (repo.isEmpty ? "" : repo + "/") + ".git/refs"
+        return recorte.enteras.contains { refs.estaDentro(de: $0) }
+    }
+
+    /// Suma los que aparecieron. Los que se arreglaron se sacan solo si se miró la carpeta entera y ya no hay nada de su
+    /// `.git` por copiar; si hay, los saca `ejecutar` cuando termina bien (si se corta, siguen anotados).
+    private func anotarTrabados(_ carpeta: String, _ plan: Plan, recorte: Recorte?) {
+        let distintos = Set(plan.resumen.reposDistintos)
+        let antes = trabados(carpeta)
+        guard !(antes.isEmpty && distintos.isEmpty) else { return }
+        var quedan = antes
+        if recorte == nil {
+            let conPasos = Set((plan.borrar + plan.carpetas + plan.copias).compactMap { Planificador.repoDe($0.ruta) })
+            quedan.removeAll { !distintos.contains($0.repo) && !conPasos.contains($0.repo) }
+        }
+        for repo in distintos.sorted() where !quedan.contains(where: { $0.repo == repo }) {
+            quedan.append(Trabado(carpeta: carpeta, repo: repo, desde: Date()))
+        }
+        guardarTrabados(carpeta, quedan, antes: antes)
+    }
+
+    private func guardarTrabados(_ carpeta: String, _ lista: [Trabado], antes: [Trabado]) {
+        guard lista != antes else { return }
+        let url = archivoTrabados(carpeta)
+        if lista.isEmpty { try? FileManager.default.removeItem(at: url); return }
+        try? FileManager.default.createDirectory(at: estado, withIntermediateDirectories: true)
+        try? lista.map { "\($0.desde.timeIntervalSince1970)\t\($0.repo)\n" }.joined().write(to: url, atomically: true, encoding: .utf8)
+    }
+
     // MARK: - Ejecutar
 
     /// Si el análisis tiene alertas, solo corre con `confirmado: true` (cuando dijiste que sí).
@@ -364,7 +443,9 @@ public final class Sincronizador: @unchecked Sendable {
             r.pendientes = a.plan.borrar.count + a.plan.conflictos.count + a.plan.carpetas.count + a.plan.copias.count
             return r
         }
-        let diario = Diario(pendientes: archivoDiario(a.carpeta), recientes: archivoRecientes(a.carpeta))
+        var conexiones: [Lado: String] = [:]
+        for lado in Lado.allCases { conexiones[lado] = conexion?(lado) }
+        let diario = Diario(pendientes: archivoDiario(a.carpeta), recientes: archivoRecientes(a.carpeta), conexiones: conexiones)
         diario.empezar()
         let ejecutor = Ejecutor(volumenHub: volumenHub, volumenPortatil: volumenPortatil, carpeta: a.carpeta,
                                 diario: diario, hub: a.hub, portatil: a.portatil, cancelador: cancelador, progreso: progreso)
@@ -398,6 +479,10 @@ public final class Sincronizador: @unchecked Sendable {
             try guardar(base, a, portatil: resultado.desconectado != .portatil)
         } catch {
             resultado.problemas.append(Problema(ruta: "", detalle: "No se pudo guardar el estado: \(error)"))
+        }
+        if resultado.completo, a.recorte == nil {
+            let antes = trabados(a.carpeta), siguen = Set(a.plan.resumen.reposDistintos)
+            guardarTrabados(a.carpeta, antes.filter { siguen.contains($0.repo) }, antes: antes)
         }
         return resultado
     }

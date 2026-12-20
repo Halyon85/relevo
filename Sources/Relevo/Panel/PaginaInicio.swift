@@ -146,6 +146,16 @@ struct TarjetaVinculo: View {
                     }
                 }
             }
+            if !coordinador.reposTrabados.isEmpty {
+                Aviso(icono: "arrow.triangle.branch", color: Tema.acento,
+                      texto: T("El historial de git de %ld proyecto(s) no se está copiando entre los discos: %@. Los dos discos tienen commits propios y no los mezclo; el resto de los archivos sí se copia. Unilos con git: hacé push de un lado y pull del otro.",
+                               coordinador.reposTrabados.count,
+                               coordinador.reposTrabados.prefix(4).map {
+                                   T("%@ (desde %@)", ($0.ruta as NSString).lastPathComponent, Formato.hora($0.desde))
+                               }.joined(separator: ", "))) {
+                    BotonSecundario(texto: T("Ver repositorios"), icono: "arrow.right") { navegacion.pagina = .repos }
+                }
+            }
             if !coordinador.faltanDependencias.isEmpty {
                 Aviso(icono: "shippingbox.fill", color: Tema.acento,
                       texto: T("A %ld proyecto(s) les faltan las dependencias en este disco: %@. Instalalas con el comando de cada uno.",

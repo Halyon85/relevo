@@ -29,6 +29,10 @@ public struct Resumen: Sendable, Equatable {
     /// Proyectos git con commits distintos en los dos discos (la misma rama apunta a commits distintos): su `.git` no
     /// se toca, para no mezclar las dos historias. Se avisa para unirlos con git; el resto del proyecto se releva igual.
     public var reposDistintos: [String] = []
+    /// Proyectos git que convenía mirar enteros: sus ramas cambiaron en los dos discos y se pudo decidir solo (uno
+    /// estaba atrasado, o era una referencia temporal). Pueden haber quedado objetos sin copiar de antes, que macOS ya
+    /// no avisa: una revisión por zonas que los encuentra se rehace entera (`Sincronizador.analizarPorZonas`).
+    var reposDestrabados: [String] = []
 
     public var cambios: Int { haciaPortatil + haciaHub + aPapeleraHub + aPapeleraPortatil + conflictos.count }
 }
@@ -51,7 +55,9 @@ public struct Plan: Sendable {
 /// La regla es la de las herramientas de sincronización en dos sentidos (como Unison): si algo cambió de un solo
 /// lado, ese cambio se lleva al otro; si cambió de los dos, es un conflicto y no se pisa nada.
 enum Planificador {
+    /// `historia`: quién puede ganar en un repo con ramas cambiadas en los dos discos (`HistoriaGit.puedenGanar`).
     static func planificar(hub: Foto, portatil: Foto, base: Base,
+                           historia: (String, [Lado: [String]]) -> Set<Lado> = { _, _ in [] },
                            mismoContenido: (String) -> Bool) -> Plan {
         var plan = Plan()
         var rutas = Set(hub.entradas.keys)
@@ -65,27 +71,60 @@ enum Planificador {
 
         // Primero, qué cambió. Y en cada proyecto git, de qué lado se movieron las ramas (HEAD, refs/, packed-refs).
         var cambiadas: [(r: String, h: Entrada?, p: Entrada?, enHub: Bool, enPortatil: Bool)] = []
-        var refsDelHub = Set<String>(), refsDelPortatil = Set<String>(), distintos = Set<String>()
+        var movidas: [String: [Lado: [String]]] = [:]             // ramas que cambió cada lado, desde el .git
+        var dudosas: [String: [(h: Entrada?, p: Entrada?)]] = [:]  // las que cambiaron distinto en los dos
+        var distintos = Set<String>(), destrabados = Set<String>()
         for r in rutas {
             if hayNoLeidas, Foto.noLeida(r, en: noLeidas) { continue }
             let h = hub.entradas[r], p = portatil.entradas[r], b = base.registros[r]
             let cambioHub = cambio(h, b, .hub), cambioPortatil = cambio(p, b, .portatil)
             guard cambioHub || cambioPortatil else { continue }
             cambiadas.append((r, h, p, cambioHub, cambioPortatil))
-            guard let repo = repoDe(r), esRama(r) else { continue }
-            switch (cambioHub, cambioPortatil) {
-            case (true, false): refsDelHub.insert(repo)
-            case (false, true): refsDelPortatil.insert(repo)
-            default:
-                // La misma rama cambió distinto de los dos lados: commits distintos.
+            guard let repo = repoDe(r), let adentro = adentroDeGit(r) else { continue }
+            let propia = esRamaPropia(adentro)
+            guard propia || esTemporal(adentro) else { continue }
+            if cambioHub && cambioPortatil {
+                if h?.tipo == .carpeta || p?.tipo == .carpeta, h == nil || p == nil || h?.tipo == p?.tipo { continue }
+                if h == nil && p == nil { continue }
                 if let h, let p, iguales(h, p, ruta: r, mismoContenido: mismoContenido) { continue }
-                distintos.insert(repo)
+                guard propia else { destrabados.insert(repo); continue }
+                // Una rama "x" de un lado y "x/y" del otro no pueden convivir: no se decide solo.
+                if let h, let p, h.tipo != p.tipo { distintos.insert(repo); continue }
+                dudosas[repo, default: []].append((h, p))
             }
+            guard propia, (h ?? p)?.tipo != .carpeta else { continue }
+            if cambioHub { movidas[repo, default: [:]][.hub, default: []].append(adentro) }
+            if cambioPortatil { movidas[repo, default: [:]][.portatil, default: []].append(adentro) }
+        }
+
+        // La misma rama cambió distinto en los dos lados. Si lo de un lado ya está adentro del otro, ese solo estaba
+        // atrasado: gana el otro para todo el .git. Si los dos tienen commits propios, no se toca.
+        var gana: [String: Lado] = [:]
+        for (repo, casos) in dudosas where !distintos.contains(repo) {
+            let pueden = historia(repo, movidas[repo] ?? [:])
+            if pueden.isEmpty { distintos.insert(repo); continue }
+            if pueden.count == 1 { gana[repo] = pueden.first } else {
+                // Dicen lo mismo, guardado distinto (por ejemplo, ramas empaquetadas en uno): el más nuevo.
+                let nuevo = { (e: [Entrada?]) in e.compactMap { $0?.mtime }.max() ?? Int64.min }
+                gana[repo] = nuevo(casos.map(\.p)) > nuevo(casos.map(\.h)) ? .portatil : .hub
+            }
+            destrabados.insert(repo)
         }
 
         for (r, h, p, cambioHub, cambioPortatil) in cambiadas {
+            let repo = repoDe(r)
             // Commits distintos: su .git queda como está en cada disco (ni se copia ni se anota).
-            if let repo = repoDe(r), distintos.contains(repo) { continue }
+            if let repo, distintos.contains(repo) { continue }
+            // Un lado estaba atrasado: todas las ramas quedan como en el que gana, también lo que el otro empaquetó o
+            // borró (si se mezclaran archivos sueltos de uno con el packed-refs del otro, una rama podría desaparecer).
+            // Una rama que solo existe en el que pierde y Relevo no conocía se conserva: se lleva al otro.
+            if let repo, let ganador = gana[repo], let adentro = adentroDeGit(r), esRamaPropia(adentro),
+               (h ?? p)?.tipo != .carpeta, h != nil || p != nil {
+                if let h, let p, iguales(h, p, ruta: r, mismoContenido: mismoContenido) { plan.anotar.append(r); continue }
+                let nueva = (ganador == .hub ? h : p) == nil && base.registros[r] == nil
+                llevar.append(Paso(ruta: r, lado: nueva ? ganador.otro : ganador))
+                continue
+            }
 
             switch (cambioHub, cambioPortatil) {
             case (false, false):
@@ -112,12 +151,12 @@ enum Planificador {
                     continue
                 }
                 var ganador = elegirGanador(h, p)
-                if let repo = repoDe(r) {
+                if let repo {
                     // Adentro de .git no se crean copias "(conflicto)": romperían el repo. Gana el lado que hizo commit
                     // (así índice, historial y rama quedan del mismo lado) o, si ninguno, el más nuevo; lo otro queda
                     // en la papelera.
-                    let hub = refsDelHub.contains(repo), portatil = refsDelPortatil.contains(repo)
-                    if hub != portatil { ganador = hub ? .hub : .portatil }
+                    let hub = movidas[repo]?[.hub] != nil, portatil = movidas[repo]?[.portatil] != nil
+                    if let g = gana[repo] { ganador = g } else if hub != portatil { ganador = hub ? .hub : .portatil }
                     repos.insert(repo)
                     llevar.append(Paso(ruta: r, lado: ganador))
                 } else {
@@ -164,6 +203,7 @@ enum Planificador {
         plan.copias.sort { $0.ruta < $1.ruta }
         plan.resumen.reposEnLosDosLados = repos.subtracting(distintos).sorted()
         plan.resumen.reposDistintos = distintos.sorted()
+        plan.resumen.reposDestrabados = destrabados.subtracting(distintos).sorted()
         plan.resumen.conflictos.sort()
         plan.resumen.recuperados.sort()
         return plan
@@ -240,12 +280,24 @@ enum Planificador {
         return p.mtime > h.mtime ? .portatil : .hub
     }
 
-    /// Archivos de un `.git` que dicen a qué commit apunta cada rama: HEAD, refs/… y packed-refs.
-    static func esRama(_ ruta: String) -> Bool {
-        guard let r = ruta.range(of: ".git/", options: .backwards) else { return false }
-        let adentro = ruta[r.upperBound...]
-        // Las de otros (refs/remotes, que mueve un "fetch" del editor) no son commits tuyos: no cuentan.
-        return adentro == "HEAD" || adentro == "packed-refs" || (adentro.hasPrefix("refs/") && !adentro.hasPrefix("refs/remotes/"))
+    /// La parte de la ruta que va desde el `.git` de su proyecto ("refs/heads/main"); nil si no está en uno.
+    static func adentroDeGit(_ ruta: String) -> String? {
+        guard let r = ruta.range(of: ".git/", options: .backwards) else { return nil }
+        return String(ruta[r.upperBound...])
+    }
+
+    /// Lo que dice a qué commit apuntan tus ramas: HEAD, packed-refs, ramas, etiquetas, cambios guardados (stash) y notas.
+    static func esRamaPropia(_ adentro: String) -> Bool {
+        adentro == "HEAD" || adentro == "packed-refs" || adentro == "refs/stash"
+            || ["refs/heads/", "refs/tags/", "refs/notes/", "refs/replace/"].contains { adentro.hasPrefix($0) }
+    }
+
+    /// Referencias que crean y borran solas las herramientas (Codex: refs/codex/…): no son commits tuyos y no frenan el
+    /// repo. Se tratan como cualquier archivo del .git: borrada de un lado y cambiada del otro, se conserva. Las de otros
+    /// (refs/remotes, que mueve un "fetch" del editor) tampoco frenan, y cambian tan seguido que ni se cuentan.
+    static func esTemporal(_ adentro: String) -> Bool {
+        adentro.hasPrefix("refs/") && !adentro.hasPrefix("refs/remotes/") && !esRamaPropia(adentro)
+            && !["refs/heads", "refs/tags", "refs/notes", "refs/replace", "refs/remotes"].contains(adentro)
     }
 
     /// Para rutas adentro de un `.git`, la carpeta del proyecto ("" si es la raíz).

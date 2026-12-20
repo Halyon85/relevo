@@ -77,6 +77,7 @@ enum Terminal {
             print("No están los dos lados del vínculo"); return
         }
         let s = Sincronizador(volumenHub: h, volumenPortatil: p, reglas: Ajustes.shared.reglas, estado: Ajustes.carpetaEstado(v.id))
+        s.conexion = { Discos.conexion($0 == .hub ? h : p) }
         guard let a = try? s.analizar(carpeta) else { print("No se pudo analizar"); return }
         let r = a.plan.resumen
         print("alertas: \(a.alertas)")

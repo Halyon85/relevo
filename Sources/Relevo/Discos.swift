@@ -1,6 +1,7 @@
 import AppKit
 import DiskArbitration
 import Foundation
+import IOKit
 import RelevoNucleo
 
 /// Un disco montado. Se reconoce por su UUID, no por el nombre: así el hub y el portátil pueden llamarse igual
@@ -46,6 +47,23 @@ enum Discos {
                            formato: v.volumeLocalizedFormatDescription ?? "", visible: v.volumeIsBrowsable != false,
                            sistema: (v.volumeTypeName ?? "").lowercased())
         }
+    }
+
+    /// Qué conexión es la del disco donde está esa ruta: el número que macOS le da al enchufarlo (al reenchufarlo, otro) y
+    /// el arranque de la Mac. nil si no se puede saber. Lo usa el motor (`Sincronizador.conexion`).
+    static func conexion(_ ruta: String) -> String? {
+        var s = statfs()
+        guard statfs(ruta, &s) == 0 else { return nil }
+        let origen = withUnsafeBytes(of: &s.f_mntfromname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        guard origen.hasPrefix("/dev/") else { return nil }
+        let servicio = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, String(origen.dropFirst(5))))
+        guard servicio != 0 else { return nil }
+        defer { IOObjectRelease(servicio) }
+        var numero: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(servicio, &numero) == KERN_SUCCESS else { return nil }
+        var arranque = [CChar](repeating: 0, count: 64), largo = 64
+        guard sysctlbyname("kern.bootsessionuuid", &arranque, &largo, nil, 0) == 0 else { return nil }
+        return "\(String(cString: arranque))-\(numero)"
     }
 
     /// El disco de la Mac, para usar una carpeta propia como hub.

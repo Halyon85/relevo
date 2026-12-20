@@ -196,11 +196,13 @@ Si cambiaste el mismo archivo distinto en el disco de casa y en el portátil, Re
 
 ### Repositorios con commits distintos en cada disco
 
-Si un proyecto tiene commits distintos en el disco de casa y en el portátil, Relevo **no toca su carpeta `.git`** (así las historias no se mezclan) y te avisa para que las unas con git. El resto de los archivos sigue sincronizándose.
+Si un proyecto tiene commits distintos en el disco de casa y en el portátil, Relevo **no toca su carpeta `.git`** (así las historias no se mezclan) y te avisa para que las unas con git. El resto de los archivos sigue sincronizándose, y el aviso queda en Inicio hasta que se resuelva.
+
+Si uno de los dos discos solo está **atrasado** (todos sus commits ya están en el otro), no hace falta nada: Relevo lo pone al día solo.
 
 ### Si desenchufás el disco en medio de una copia
 
-Cada archivo se escribe con un nombre temporal y se renombra al final, y un diario recuerda lo recién escrito. Así, si sacás el disco de golpe, la próxima vez Relevo repara lo que quedó a medias en vez de tomarlo como un borrado tuyo. Después de un desenchufe así, revisa todo por las dudas.
+Cada archivo se escribe con un nombre temporal y se renombra al final, y un diario recuerda lo recién escrito. Así, si sacás el disco de golpe, la próxima vez Relevo repara lo que quedó a medias en vez de tomarlo como un borrado tuyo. Después de un desenchufe así, revisa todo por las dudas. Si el disco siguió enchufado, lo que borrás se toma como un borrado tuyo, aunque se haya copiado recién.
 
 ## 8. Cifrar el portátil
 

@@ -109,6 +109,9 @@ final class Coordinador: ObservableObject, Identifiable {
     @Published private(set) var clavesSinCifrar = 0
     /// Afuera: proyectos que llegaron sin sus dependencias y el comando para instalarlas.
     @Published private(set) var faltanDependencias: [(proyecto: String, comando: String)] = []
+    /// Proyectos git con commits propios en los dos discos, desde cuándo: su historial no se copia hasta que se unan.
+    /// Inicio los muestra todo el tiempo que dure (el aviso de una vez se perdía: uno estuvo tres días así).
+    @Published private(set) var reposTrabados: [Sincronizador.Trabado] = []
     /// Cuántos cambios trajo de cada carpeta en la vuelta que arrancó al enchufar el portátil.
     private var resumenVuelta: [String: Int]?
     private var relojMensual: Timer?
@@ -659,6 +662,20 @@ final class Coordinador: ObservableObject, Identifiable {
         else if ultima == nil { nuevo = .primeraVez }
         else { nuevo = .alDia }
         poner(nuevo)
+        revisarTrabados()
+    }
+
+    /// Los repos con commits propios en los dos discos, para Inicio (los anota el motor). Casi nunca hay: primero se
+    /// mira si existe alguna anotación. Sin los dos discos queda lo último que se supo. Lo llama `recalcularEstado`
+    /// (al abrir, al enchufar y al terminar cada vuelta).
+    private func revisarTrabados() {
+        var ahora: [Sincronizador.Trabado] = []
+        let anotados = (try? FileManager.default.contentsOfDirectory(atPath: Ajustes.carpetaEstado(id).path)) ?? []
+        if anotados.contains(where: { $0.hasSuffix(".trabados") }) {
+            guard let s = sincronizador() else { return }
+            ahora = pares().flatMap { s.trabados($0) }.sorted { $0.desde < $1.desde }
+        }
+        if ahora != reposTrabados { reposTrabados = ahora }
     }
 
     private func poner(_ e: Estado) {
@@ -747,6 +764,8 @@ final class Coordinador: ObservableObject, Identifiable {
         guard let raizHub, let raizPortatil else { return nil }
         let s = Sincronizador(volumenHub: raizHub, volumenPortatil: raizPortatil, reglas: ajustes.reglas,
                               estado: Ajustes.carpetaEstado(id))
+        s.contieneCommit = { repo, commit, en in Git.contiene(repo, commit: commit, en: en) }
+        s.conexion = { Discos.conexion($0 == .hub ? raizHub : raizPortatil) }
         let gitignore = ajustes.datos.respetarGitignore, llevar = ajustes.datos.llevarDependencias
         // Carpetas puntuales que no se sincronizan (elegidas en "Lo que nunca se sincroniza" o destildadas en el árbol): rutas
         // desde la raíz del hub. Las que son una carpeta del par entera ya las saca `pares()`; acá, las de adentro.

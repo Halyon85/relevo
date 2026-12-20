@@ -196,11 +196,13 @@ If you changed the same file differently on the home drive and on the portable d
 
 ### Repositories with different commits on each drive
 
-If a project has different commits on the home drive and on the portable drive, Relevo **doesn't touch its `.git` folder** (so the histories don't mix) and tells you to merge them with git. The rest of the files keep syncing.
+If a project has different commits on the home drive and on the portable drive, Relevo **doesn't touch its `.git` folder** (so the histories don't mix) and tells you to merge them with git. The rest of the files keep syncing, and the notice stays on Home until it's sorted out.
+
+If one of the drives is only **behind** (all its commits are already on the other one), there's nothing to do: Relevo brings it up to date on its own.
 
 ### If you unplug the drive mid-copy
 
-Each file is written under a temporary name and renamed at the end, and a journal remembers what was just written. So if you yank the drive, next time Relevo repairs whatever was half-done instead of treating it as your deletion. After an unplug like that, it checks everything just in case.
+Each file is written under a temporary name and renamed at the end, and a journal remembers what was just written. So if you yank the drive, next time Relevo repairs whatever was half-done instead of treating it as your deletion. After an unplug like that, it checks everything just in case. If the drive stayed plugged in, anything you delete counts as your deletion, even if it was copied a moment ago.
 
 ## 8. Encrypting the portable drive
 

@@ -141,6 +141,10 @@ let traduccionesExtras: [String: String] = [
     "Se regeneran solas": "Rebuilt automatically",
     "%@ tiene commits distintos en el disco de casa y en el portátil. Para no mezclar las dos historias no copié su carpeta .git (el resto del proyecto, sí). Unilos con git: hacé commit y push de un lado y pull del otro.": "%@ has different commits on the home drive and the portable drive. To avoid mixing the two histories I didn't copy its .git folder (the rest of the project, yes). Merge them with git: commit and push on one side, pull on the other.",
     "%@: commits distintos en los dos discos. Su carpeta .git no se tocó; unilos con git.": "%@: different commits on the two drives. Its .git folder wasn't touched; merge them with git.",
+    "El historial de git de %ld proyecto(s) no se está copiando entre los discos: %@. Los dos discos tienen commits propios y no los mezclo; el resto de los archivos sí se copia. Unilos con git: hacé push de un lado y pull del otro.":
+        "The git history of %ld project(s) isn't being copied between the drives: %@. Both drives have commits of their own and I don't mix them; the rest of the files are copied. Merge them with git: push on one side and pull on the other.",
+    "Ver repositorios": "See repositories",
+    "%@ (desde %@)": "%@ (since %@)",
     "Commits distintos en %@": "Different commits in %@",
     "No copié su .git para no mezclar las historias. Unilos con git (push de un lado, pull del otro).": "I didn't copy its .git so the histories don't mix. Merge them with git (push on one side, pull on the other).",
     "%ld carpetas esperan tu OK": "%ld folders need your OK",

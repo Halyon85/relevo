@@ -31,9 +31,13 @@ final class Banco {
     var ignoradas: ((String) -> Set<String>)?
     /// Las reglas de lo que no viaja (por defecto, tampoco las dependencias).
     var reglas = Reglas.porDefecto
+    /// La conexión de cada disco (nil: no se sabe). Cambiarla es haberlo desenchufado y vuelto a enchufar.
+    var conexion: [Lado: String]?
     var sinc: Sincronizador {
         let s = Sincronizador(volumenHub: hub, volumenPortatil: portatil, reglas: reglas, estado: estado)
         s.ignoradas = ignoradas
+        s.contieneCommit = GitDePrueba.contiene
+        if let conexion { s.conexion = { conexion[$0] } }
         return s
     }
 
@@ -112,6 +116,10 @@ struct Escenarios {
         ("Revisar a fondo encuentra una copia dañada y se repara desde el hub", { try Escenarios().revisarAFondo() }),
         ("Carpetas de solo lectura: se copian adentro y quedan con su permiso", { try Escenarios().carpetasSoloLectura() }),
         ("Archivos perdidos tras un desenchufe brusco se vuelven a copiar (no se borran del hub)", { try Escenarios().perdidosTrasDesenchufe() }),
+        ("Borrar algo recién copiado, con el disco siempre enchufado, es un borrado tuyo", { try Escenarios().borrarLoRecienCopiado() }),
+        ("Borrar algo recién copiado después de reenchufar el otro disco", { try Escenarios().borrarLoRecienCopiadoConElOtroReenchufado() }),
+        ("Perdidos con otra conexión, o sin saberla: se reparan", { try Escenarios().perdidosConOtraConexion() }),
+        ("Lo que el disco no confirmó se repara en la misma conexión", { try Escenarios().sinConfirmarSeReparaIgual() }),
         ("Si expulsaste bien, lo que borraste afuera se borra en el hub", { try Escenarios().borradoDespuesDeExpulsarBien() }),
         ("Lo que editaste afuera no se pisa con la copia vieja", { try Escenarios().editadoAfueraNoSePisa() }),
         ("La primera vez copia todo al portátil, con fechas y permisos", { try Escenarios().primeraVez() }),
@@ -569,6 +577,78 @@ struct Escenarios {
         espero(r.completo)
         espero(try b.iguales())
         espero(b.leer(.hub, "f0.txt") == "contenido 0")
+    }
+
+    /// Con el disco enchufado todo el tiempo, lo que falta no lo perdió el disco: lo borraste vos, aunque recién se copió.
+    func borrarLoRecienCopiado() throws {
+        for lado in Lado.allCases {
+            let b = Banco()
+            b.conexion = [.hub: "h1", .portatil: "p1"]
+            for i in 0..<10 { b.escribir(lado.otro, "f\(i).txt", "contenido \(i)", hace: 60) }
+            try b.sincronizar()
+            b.borrar(lado, "f2.txt")
+            b.escribir(lado, "f5.txt", "una versión vieja puesta a mano", hace: 3600)
+            let (a, r) = try b.sincronizar()
+            espero(a.reparar == 0)
+            espero(r.completo)
+            espero(!b.existe(.hub, "f2.txt") && !b.existe(.portatil, "f2.txt"))
+            espero(b.papelera(lado.otro).contains("f2.txt"))
+            espero(b.leer(lado.otro, "f5.txt") == "una versión vieja puesta a mano")
+            espero(try b.iguales())
+        }
+    }
+
+    /// Que se haya desenchufado el otro disco no importa: el que recibió la copia siguió conectado.
+    func borrarLoRecienCopiadoConElOtroReenchufado() throws {
+        let b = Banco()
+        b.conexion = [.hub: "h1", .portatil: "p1"]
+        for i in 0..<10 { b.escribir(.portatil, "f\(i).txt", "contenido \(i)", hace: 60) }
+        try b.sincronizar()
+        b.conexion = [.hub: "h1", .portatil: "p2"]
+        b.sinc.expulsadoBien(.portatil)   // olvida lo del portátil, pero no en qué conexión está el hub
+        b.borrar(.hub, "f2.txt")
+        let (a, _) = try b.sincronizar()
+        espero(a.reparar == 0)
+        espero(!b.existe(.portatil, "f2.txt"))
+    }
+
+    /// Si el disco se desenchufó en el medio, o no se sabe, se sigue sospechando de él y se repara: nunca se borra.
+    func perdidosConOtraConexion() throws {
+        let uno: [Lado: String] = [.hub: "h1", .portatil: "p1"]
+        let casos: [([Lado: String]?, [Lado: String]?)] = [
+            (uno, [.hub: "h1", .portatil: "p2"]),   // se sacó y volvió
+            (uno, [.hub: "h1"]), (uno, nil),        // ahora no se sabe
+            (nil, uno), ([.hub: "h1"], uno),        // no se sabía al copiar (o la lista es de una versión anterior)
+        ]
+        for (antes, despues) in casos {
+            let b = Banco()
+            b.conexion = antes
+            for i in 0..<10 { b.escribir(.hub, "f\(i).txt", "contenido \(i)", hace: 60) }
+            try b.sincronizar()
+            b.conexion = despues
+            for i in 0..<3 { b.borrar(.portatil, "f\(i).txt") }
+            b.escribir(.portatil, "f5.txt", "vie", hace: 3600)
+            let (a, r) = try b.sincronizar()
+            espero(a.reparar == 4)
+            espero(a.plan.resumen.aPapeleraHub == 0)
+            espero(r.completo)
+            espero(try b.iguales())
+            espero(b.leer(.hub, "f5.txt") == "contenido 5")
+        }
+    }
+
+    /// Lo que el disco nunca confirmó haber guardado se repara siempre, también en la misma conexión.
+    func sinConfirmarSeReparaIgual() throws {
+        let b = Banco()
+        b.conexion = [.hub: "h1", .portatil: "p1"]
+        for i in 0..<10 { b.escribir(.hub, "f\(i).txt", "contenido \(i)", hace: 60) }
+        try b.sincronizar()
+        try FileManager.default.moveItem(at: b.sinc.archivoRecientes(b.carpeta), to: b.sinc.archivoDiario(b.carpeta))
+        b.borrar(.portatil, "f2.txt")
+        let (a, _) = try b.sincronizar()
+        espero(a.reparar == 1)
+        espero(b.leer(.portatil, "f2.txt") == "contenido 2")
+        espero(b.existe(.hub, "f2.txt"))
     }
 
     func borradoDespuesDeExpulsarBien() throws {

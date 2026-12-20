@@ -50,6 +50,17 @@ enum Git {
         return o
     }
 
+    /// ¿El commit ya está adentro de `en` (otro commit) o, con nil, de alguna rama o etiqueta de ese repo? Si git no
+    /// puede contestar (falta el commit, no hay git, tarda), dice que no. Lo usa el motor (`Sincronizador.contieneCommit`)
+    /// para saber si un disco solo está atrasado. Sin red (un repo parcial no baja nada) y sin reemplazos (`refs/replace`
+    /// podría mentir sobre la historia).
+    static func contiene(_ repo: String, commit: String, en: String?) -> Bool {
+        guard let ruta else { return false }
+        let args = opcionesSeguras(nil, git: ruta) + ["--no-replace-objects", "-C", repo, "rev-list", "--max-count=1", commit, "--not"]
+            + (en.map { [$0] } ?? ["--branches", "--tags"])
+        return correr(ruta, args, entorno: ["GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"])?.isEmpty == true
+    }
+
     /// Cambios sin commit y commits sin subir (sin consultar la red).
     static func pendientes(_ carpeta: String) -> (sinCommit: Int, sinSubir: Int)? {
         guard esRepo(carpeta), let estado = git(carpeta, ["status", "--porcelain"]) else { return nil }

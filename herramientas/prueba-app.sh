@@ -78,6 +78,13 @@ esperar 15 'iguales Proyectos/A' && ok "En vivo: cambio del hub llegó al portá
 mkdir -p "$PORT/Proyectos/C"; echo "nuevo proyecto afuera" > "$PORT/Proyectos/C/leeme.md"
 esperar 15 '[ -f "$HUB/Proyectos/C/leeme.md" ]' && ok "En vivo: proyecto nuevo del portátil llegó al hub" || mal "En vivo portátil→hub"
 
+# Borrar en el hub algo que recién le llegó del portátil: es un borrado tuyo, no puede volver a aparecer.
+echo "para borrar" > "$PORT/Proyectos/C/recien.txt"
+esperar 15 '[ -f "$HUB/Proyectos/C/recien.txt" ] && grep -rqs "hub.*recien.txt" "$CASA/Library/Application Support/Relevo" --include="*.recientes"'
+rm "$HUB/Proyectos/C/recien.txt"
+esperar 15 '[ ! -e "$PORT/Proyectos/C/recien.txt" ]' && [ ! -e "$HUB/Proyectos/C/recien.txt" ] \
+  && ok "Borrar algo recién llegado lo borra en los dos" || mal "Lo borrado recién llegado volvió a aparecer"
+
 # Antes de dormir: un cambio recién hecho (todavía esperando la copia en vivo) se copia antes de "dormir".
 echo "antes de dormir" > "$HUB/Proyectos/A/dormir.txt"; orden dormir
 esperar 20 'grep -q DORMIR-LISTO "$LOG"' && [ -f "$PORT/Proyectos/A/dormir.txt" ] && ok "Antes de dormir copió lo pendiente" || mal "Antes de dormir"

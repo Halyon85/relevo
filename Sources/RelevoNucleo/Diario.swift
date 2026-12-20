@@ -6,20 +6,44 @@ import Foundation
 /// - `pendientes`: copias que el disco todavía no confirmó haber guardado. Si se corta, se comparan por contenido.
 /// - `recientes`: copias confirmadas. Si el disco se saca de golpe, puede "perder" lo último que recibió; sin esta
 ///   lista eso parecería un borrado tuyo y se borraría del otro lado. Con la lista, se vuelve a copiar.
-///   Se olvida cuando el disco se expulsa bien (ahí macOS garantiza que escribió todo).
+///   Se olvida cuando el disco se expulsa bien (ahí macOS garantiza que escribió todo), y no se usa si el disco siguió
+///   enchufado desde la copia: por eso arriba de todo va la conexión de cada uno (`Sincronizador.conexion`).
 final class Diario: @unchecked Sendable {
     struct Anotacion { var id: Int; var paso: Paso }
 
     let pendientes: URL
     let recientes: URL
+    /// La conexión de cada disco al empezar a copiar (los que no se sabe, no están).
+    let conexiones: [Lado: String]
     private let candado = NSLock()
     private var abiertas: [Int: (paso: Paso, listo: Bool)] = [:]
     private var proximo = 0
     private var manija: FileHandle?
 
-    init(pendientes: URL, recientes: URL) {
+    init(pendientes: URL, recientes: URL, conexiones: [Lado: String] = [:]) {
         self.pendientes = pendientes
         self.recientes = recientes
+        self.conexiones = conexiones
+    }
+
+    /// Las líneas "#hub⇥…" y "#portatil⇥…" del principio. Para `leer` y `recorrer` (y para un Relevo anterior) no son
+    /// ningún lado y se saltean.
+    static func encabezado(_ conexiones: [Lado: String]) -> String {
+        conexiones.sorted { $0.key.rawValue < $1.key.rawValue }.map { "#\($0.key.rawValue)\t\($0.value)\n" }.joined()
+    }
+
+    /// Con qué conexión de cada disco se hicieron esas copias. Lee solo el principio: la lista puede ser enorme.
+    static func conexiones(_ archivo: URL) -> [Lado: String] {
+        guard let m = try? FileHandle(forReadingFrom: archivo) else { return [:] }
+        defer { try? m.close() }
+        guard let datos = try? m.read(upToCount: 1024) else { return [:] }
+        var salida: [Lado: String] = [:]
+        for linea in String(decoding: datos, as: UTF8.self).split(separator: "\n") {
+            let partes = linea.split(separator: "\t", maxSplits: 1)
+            guard linea.hasPrefix("#"), partes.count == 2, let lado = Lado(rawValue: String(partes[0].dropFirst())) else { break }
+            salida[lado] = String(partes[1])
+        }
+        return salida
     }
 
     /// Lo mismo que `leer`, de a un paso por vez (para archivos enormes: no arma la lista entera).
@@ -78,6 +102,7 @@ final class Diario: @unchecked Sendable {
             for id in ids {
                 if let a = abiertas.removeValue(forKey: id) { texto += Diario.linea(a.paso.lado, a.paso.ruta) }
             }
+            if !FileManager.default.fileExists(atPath: recientes.path) { texto = Diario.encabezado(conexiones) + texto }
             if let m = Diario.abrirParaAgregar(recientes) {
                 try? m.write(contentsOf: Data(texto.utf8))
                 try? m.close()
